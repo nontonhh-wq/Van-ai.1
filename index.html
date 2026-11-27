@@ -8,8 +8,18 @@
   * { box-sizing: border-box; }
   body { margin: 0; font-family: sans-serif; background: #0f0f10; color: #eee;
          display: flex; flex-direction: column; height: 100vh; }
-  header { padding: 14px; text-align: center; font-weight: bold;
-           border-bottom: 1px solid #333; }
+  [hidden] { display: none !important; }
+  #auth { margin: auto; width: 90%; max-width: 360px; display: flex;
+          flex-direction: column; gap: 10px; text-align: center; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  header { padding: 12px 14px; display: flex; justify-content: space-between;
+           align-items: center; border-bottom: 1px solid #333; font-weight: bold; }
+  header div { display: flex; gap: 6px; }
+  header button { background: #232326; font-size: 14px; padding: 6px 12px; }
+  #bar { padding: 6px 14px; font-size: 13px; color: #aaa; display: flex;
+         justify-content: space-between; align-items: center; gap: 8px; }
+  #buy { background: #f59f00; color: #000; padding: 4px 10px; border-radius: 12px;
+         text-decoration: none; font-weight: bold; white-space: nowrap; }
   #chat { flex: 1; overflow-y: auto; padding: 12px; }
   .msg { max-width: 85%; padding: 10px 14px; margin: 8px 0;
          border-radius: 14px; white-space: pre-wrap; }
@@ -18,50 +28,214 @@
   form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #333; }
   input { flex: 1; padding: 12px; border-radius: 20px; border: 1px solid #444;
           background: #1a1a1c; color: #eee; font-size: 16px; }
-  button { padding: 0 18px; border: 0; border-radius: 20px;
+  button { padding: 12px 18px; border: 0; border-radius: 20px;
            background: #3b5bdb; color: #fff; font-size: 16px; }
+  button.alt { background: #232326; }
+  #authmsg { color: #ff8787; min-height: 20px; margin: 0; }
+  #admin { position: fixed; inset: 0; background: #0f0f10; padding: 16px;
+           overflow-y: auto; z-index: 10; display: flex; flex-direction: column; gap: 10px; }
+  .urow { padding: 10px; border-bottom: 1px solid #333; font-size: 14px; }
+  #amsg { color: #69db7c; min-height: 20px; margin: 0; }
 </style>
 </head>
 <body>
-<header>VAN AI 🤖</header>
-<div id="chat"></div>
-<form id="form">
-  <input id="input" placeholder="Tulis pesan..." autocomplete="off">
-  <button type="submit">Kirim</button>
-</form>
+<div id="auth">
+  <h2>VAN AI 🤖</h2>
+  <input id="email" type="email" placeholder="Email">
+  <input id="pass" type="password" placeholder="Kata sandi (min. 6 karakter)">
+  <button id="login">Masuk</button>
+  <button id="signup" class="alt">Daftar</button>
+  <p id="authmsg"></p>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <span>VAN AI 🤖</span>
+    <div>
+      <button id="adminBtn" hidden>Admin</button>
+      <button id="logout">Keluar</button>
+    </div>
+  </header>
+  <div id="bar"><span id="status"></span><a id="buy" hidden target="_blank" rel="noopener">⭐ Premium Rp10.000</a></div>
+  <div id="chat"></div>
+  <form id="form">
+    <input id="input" placeholder="Tulis pesan..." autocomplete="off">
+    <button type="submit">Kirim</button>
+  </form>
+</div>
+
+<div id="admin" hidden>
+  <h3>Panel Admin</h3>
+  <input id="aemail" type="email" placeholder="Email pengguna">
+  <input id="adays" type="number" value="30" placeholder="Jumlah hari">
+  <button id="agrant">Beri Premium</button>
+  <button id="arevoke" class="alt">Cabut Premium</button>
+  <button id="aclose" class="alt">Tutup</button>
+  <p id="amsg"></p>
+  <div id="alist"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
-const chat = document.getElementById("chat");
-const form = document.getElementById("form");
-const input = document.getElementById("input");
+const sb = supabase.createClient(
+  "https://ojgyzpofkpeccuvifecb.supabase.co",
+  "sb_publishable_vqO0qvoOnHF8DjenEF57Kw_f0Qil1hc"
+);
+// GANTI nomor WhatsApp admin (format 62, tanpa + dan tanpa 0 di depan)
+const ADMIN_WA = "628xxxxxxxxxx";
+// Harus sama dengan FREE_LIMIT dan PREMIUM_LIMIT di api/chat.js
+const FREE_LIMIT = 20, PREMIUM_LIMIT = 200;
+
+const $ = (id) => document.getElementById(id);
+let token = null, me = {}, isPremium = false, sisa = null;
 
 function add(text, cls) {
   const d = document.createElement("div");
   d.className = "msg " + cls;
   d.textContent = text;
-  chat.appendChild(d);
-  chat.scrollTop = chat.scrollHeight;
+  $("chat").appendChild(d);
+  $("chat").scrollTop = $("chat").scrollHeight;
   return d;
 }
 
-form.addEventListener("submit", async (e) => {
+function startOfDayWIB() {
+  const d = new Date(Date.now() + 7 * 3600 * 1000);
+  d.setUTCHours(0, 0, 0, 0);
+  return new Date(d.getTime() - 7 * 3600 * 1000).toISOString();
+}
+
+function fmt(date) {
+  return new Date(date).toLocaleDateString("id-ID",
+    { day: "numeric", month: "short", year: "numeric" });
+}
+
+function renderStatus() {
+  let t;
+  if (me.is_admin) t = "👑 Admin";
+  else if (isPremium) t = "⭐ Premium s/d " + fmt(me.premium_until);
+  else t = "Gratis";
+  if (sisa !== null) t += " • sisa " + sisa + " pesan hari ini";
+  $("status").textContent = t;
+  $("buy").hidden = isPremium;
+  const wa = "Halo admin, saya mau beli Premium VAN AI Rp10.000/30 hari. Email saya: " + (me.email || "");
+  $("buy").href = "https://wa.me/" + ADMIN_WA + "?text=" + encodeURIComponent(wa);
+}
+
+async function loadProfile() {
+  const { data } = await sb.from("profiles")
+    .select("email,is_admin,premium_until").maybeSingle();
+  me = data || {};
+  const until = me.premium_until ? new Date(me.premium_until) : null;
+  isPremium = !!(me.is_admin || (until && until > new Date()));
+  $("adminBtn").hidden = !me.is_admin;
+  const { count } = await sb.from("messages")
+    .select("id", { count: "exact", head: true })
+    .eq("role", "user").gte("created_at", startOfDayWIB());
+  sisa = Math.max(0, (isPremium ? PREMIUM_LIMIT : FREE_LIMIT) - (count || 0));
+  renderStatus();
+}
+
+async function loadHistory() {
+  $("chat").innerHTML = "";
+  const { data } = await sb.from("messages").select("role,content")
+    .order("created_at", { ascending: false }).limit(30);
+  (data || []).reverse().forEach((m) =>
+    add(m.content, m.role === "user" ? "user" : "bot"));
+}
+
+sb.auth.onAuthStateChange((_e, session) => {
+  const wasHidden = $("app").hidden;
+  if (session) {
+    token = session.access_token;
+    $("auth").hidden = true;
+    $("app").hidden = false;
+    if (wasHidden) setTimeout(() => { loadHistory(); loadProfile(); }, 0);
+  } else {
+    token = null; me = {}; sisa = null;
+    $("auth").hidden = false;
+    $("app").hidden = true;
+    $("admin").hidden = true;
+    $("chat").innerHTML = "";
+  }
+});
+
+$("login").onclick = async () => {
+  $("authmsg").textContent = "";
+  const { error } = await sb.auth.signInWithPassword({
+    email: $("email").value.trim(), password: $("pass").value });
+  if (error) $("authmsg").textContent = "Gagal masuk: " + error.message;
+};
+
+$("signup").onclick = async () => {
+  $("authmsg").textContent = "";
+  const { data, error } = await sb.auth.signUp({
+    email: $("email").value.trim(), password: $("pass").value });
+  if (error) $("authmsg").textContent = "Gagal daftar: " + error.message;
+  else if (!data.session) $("authmsg").textContent = "Cek email untuk konfirmasi, lalu masuk.";
+};
+
+$("logout").onclick = () => sb.auth.signOut();
+
+$("form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const text = input.value.trim();
+  const text = $("input").value.trim();
   if (!text) return;
-  input.value = "";
+  $("input").value = "";
   add(text, "user");
   const wait = add("...", "bot");
   try {
     const r = await fetch("/api/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
       body: JSON.stringify({ message: text })
     });
     const data = await r.json();
     wait.textContent = data.reply;
+    if (typeof data.sisa === "number") { sisa = data.sisa; renderStatus(); }
+    if (r.status === 401) sb.auth.signOut();
   } catch (err) {
     wait.textContent = "Gagal terhubung ke server.";
   }
 });
+
+// ===== Panel admin =====
+async function adminCall(body) {
+  const r = await fetch("/api/admin", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: JSON.stringify(body)
+  });
+  return r.json();
+}
+
+async function refreshList() {
+  const d = await adminCall({ action: "list" });
+  const box = $("alist");
+  box.innerHTML = "";
+  (d.users || []).forEach((u) => {
+    const el = document.createElement("div");
+    el.className = "urow";
+    const aktif = u.premium_until && new Date(u.premium_until) > new Date();
+    el.textContent = u.email + " — " +
+      (u.is_admin ? "Admin" : aktif ? "Premium s/d " + fmt(u.premium_until) : "Gratis");
+    el.onclick = () => { $("aemail").value = u.email; };
+    box.appendChild(el);
+  });
+}
+
+$("adminBtn").onclick = () => { $("admin").hidden = false; $("amsg").textContent = ""; refreshList(); };
+$("aclose").onclick = () => { $("admin").hidden = true; };
+$("agrant").onclick = async () => {
+  const d = await adminCall({ action: "grant", email: $("aemail").value,
+    days: parseInt($("adays").value) || 30 });
+  $("amsg").textContent = d.message;
+  refreshList();
+};
+$("arevoke").onclick = async () => {
+  const d = await adminCall({ action: "revoke", email: $("aemail").value });
+  $("amsg").textContent = d.message;
+  refreshList();
+};
 </script>
 </body>
-  </html>
+</html>
